@@ -41,10 +41,10 @@
 
 ```bash
 # 通过 Agent Skills CLI 安装
-npx skills add jjkjhn457-boop/ai-motion-ppt-director
+npx skills add taffy-king/ai-motion-ppt-director
 
 # 或克隆到本地技能目录
-git clone https://github.com/jjkjhn457-boop/ai-motion-ppt-director.git
+git clone https://github.com/taffy-king/ai-motion-ppt-director.git
 ```
 
 本地执行脚本所需依赖（Python 3.10+ 且已安装 `ffmpeg` / `ffprobe`）：
