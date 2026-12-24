@@ -16,10 +16,11 @@
 | **赛博游戏 / 硬核科技 / AI 路演** | 深空黑底、全息光环、霓虹边光、半透明 HUD 数据玻璃卡片 | 深夜黑 `#0B1020` / 电光青 `#00D4FF` / 荧光紫 `#8B5CF6` / 亮白 `#F8FAFC` | `cyber_neon` |
 | **古风角色 / 传统文化 / 文学汇报** | 宣纸纹理、水墨晕染、鎏金细线、朱砂印章、窗棂/竹影/花瓣 | 宣纸米 `#FAF6EE` / 墨黛 `#23272E` / 朱红 `#B83227` / 鎏金 `#C69C4E` | `guofeng_ink` |
 
-### 角色一致性 3 条铁律
+### 角色一致性与可装配 4 条铁律
 1. **锁死外貌锚点句**：先提炼 1 句 30～50 字的固定描述（发型、发色、瞳色、标志性服饰、配饰、画风），生成 `KF1..KFn` 时**一字不改**地放在每条提示词开头。
 2. **双图参考法则**：生成 `KF1`（封面定调图）时传 1 张主角原图；生成 `KF2..KFn` 时，在支持的平台里**同时上传「主角原图 + 定调图 KF1」**，把画风和脸型彻底焊死。
-3. **死命令禁字**：每张底图提示词末尾必须声明：画面中绝不出现任何文字、字母、数字、LOGO 或水印，且内容卡片区域保持 100% 干净纯净留白。
+3. **纯白平整卡片 + 零压边**：除封面深色标题带外，`KF2..KF6` 每一条都必须明确写死 **`平整纯白 / flat, pure-white`**（禁止只含糊写“留白卡片”导致生成半透明或深色底，影响 `detect_safe_boxes.py` 自动识别）；若主角有挥手/伸手动作（如 `KF6`），必须写明卡片与手部/发丝保持清晰间距、零重叠。
+4. **死命令禁字**：每张底图提示词末尾必须声明：画面中绝不出现任何文字、字母、数字、LOGO 或水印，且内容卡片区域保持 100% 干净纯净留白。
 
 ---
 
@@ -95,9 +96,14 @@ Strict Constraints: Ultra-clean 16:9 widescreen illustration. Absolutely NO text
 **First-to-Last Frame Transition Prompt (English)**：
 ```text
 Seamless continuous single-take transition strictly from the exact start frame to the exact end frame. Preserve the character's exact face, hair, and outfit throughout with zero morphing, zero cuts, zero cross-dissolves, and zero flicker.
-Camera & Motion: [Describe smooth camera pan/dolly/arc + character's continuous physical action + clean emergence/sliding of the blank content card into its exact end-frame position].
+Camera & Motion: [Describe smooth camera pan/dolly/arc + character's continuous physical action + cleanly gliding the previous card off-screen while sliding the new flat pure-white card into its exact end-frame position].
 Pacing: Crisp, fluid cinematic motion completing the full transition smoothly and settling cleanly into the exact final composition. Zero text, zero watermarks.
 ```
+
+> **转场提示词避坑 3 条铁律（写完必查）**：
+> 1. **严禁在正向动作描述里出现 `fade` / `fades` / `淡入`**（容易诱发首尾帧模型偷懒做成交叉叠化破坏一镜到底），一律改用 `slides smoothly open` / `glides cleanly away`。
+> 2. **必须显式清走上一页卡片**：只要首帧有白卡，动作描述里必须写明原卡片滑出画面、新卡片平滑展开到尾帧位置，避免画面残影。
+> 3. **角色左右换边必须配运镜桥接**：如 `KF3(左)→KF4(右)`、`KF4(右)→KF5(左下)`，必须写明相机顺滑横移/弧形摇镜带动构图切换，杜绝人物凭空瞬移。
 
 ---
 
