@@ -22,9 +22,9 @@
 
 ---
 
-## 12 种内置原生可编辑版式预览
+## 效果预览（15 页可编辑大动效模板示例）
 
-![12 Layouts Preview](docs/preview_layouts.jpg)
+![15-Slide Motion PPT Preview](docs/preview_layouts.jpg)
 
 ---
 
