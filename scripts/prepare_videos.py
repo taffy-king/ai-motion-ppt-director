@@ -117,7 +117,7 @@ def analyze_video_motion(vp: str, kf_start_path: str, kf_end_path: str):
     t_start = 0.0
     for i, d in enumerate(diffs[: int(fps * 1.05)]):
         if d > 1.5:
-            t_start = max(0.0, (i - 1) / fps)
+            t_start = max(0.0, i / fps)
             break
 
     # 2. Trim dead static tail right after settling onto end_kf
@@ -186,8 +186,10 @@ def encode_smooth_anime(raw_p: str, t0: float, t1: float, out_p: str, fps_out: i
     cmd = [
         "ffmpeg", "-y", "-f", "rawvideo", "-vcodec", "rawvideo",
         "-s", "1920x1080", "-pix_fmt", "bgr24", "-r", str(fps_out), "-i", "-",
-        "-an", "-c:v", "libx264", "-preset", "medium", "-crf", str(crf),
-        "-g", "150", "-sc_threshold", "0", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+        "-an", "-c:v", "libx264", "-profile:v", "main", "-level:v", "4.1",
+        "-preset", "medium", "-crf", str(crf), "-maxrate", "8M", "-bufsize", "12M",
+        "-bf", "0", "-g", str(max(12, int(round(fps_out)))), "-sc_threshold", "0",
+        "-pix_fmt", "yuv420p", "-movflags", "+faststart",
         out_p,
     ]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -215,15 +217,31 @@ def encode_smooth_anime(raw_p: str, t0: float, t1: float, out_p: str, fps_out: i
         raise RuntimeError(f"FFmpeg optical-flow encode failed for {out_p}")
 
 
+def probe_source_fps(path: str) -> float:
+    cap = cv2.VideoCapture(path)
+    fps = cap.get(cv2.CAP_PROP_FPS) or 24.0
+    cap.release()
+    return float(fps)
+
+
 def encode_standard(raw_p: str, t0: float, t1: float, out_p: str, fps_out: int, crf: int):
-    vf = f"scale=1920:1080:force_original_aspect_ratio=increase:flags=lanczos,crop=1920:1080,fps={fps_out}"
+    """Preserve native source FPS by default (fps_out == 0) to prevent 24->30fps 4:1 pulldown stutter!
+    Uses H.264 Main Profile + zero B-frames (-bf 0) + 1s GOP for instant zero-lag PowerPoint/WPS hardware playback."""
+    src_fps = probe_source_fps(raw_p)
+    eff_fps = fps_out if fps_out > 0 else max(12, int(round(src_fps)))
+    vf_parts = ["scale=1920:1080:force_original_aspect_ratio=increase:flags=lanczos", "crop=1920:1080"]
+    # Only apply fps filter if caller explicitly requested a DIFFERENT framerate than source!
+    if fps_out > 0 and abs(fps_out - src_fps) > 0.5:
+        vf_parts.append(f"fps={fps_out}")
+    vf = ",".join(vf_parts)
     subprocess.run([
         "ffmpeg", "-y",
         "-ss", f"{t0:.3f}", "-to", f"{t1:.3f}",
         "-i", raw_p,
         "-vf", vf,
-        "-an", "-c:v", "libx264", "-preset", "medium", "-crf", str(crf),
-        "-g", "150", "-sc_threshold", "0",
+        "-an", "-c:v", "libx264", "-profile:v", "main", "-level:v", "4.1",
+        "-preset", "medium", "-crf", str(crf), "-maxrate", "8M", "-bufsize", "12M",
+        "-bf", "0", "-g", str(eff_fps), "-sc_threshold", "0",
         "-pix_fmt", "yuv420p", "-movflags", "+faststart",
         out_p,
     ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -244,8 +262,8 @@ def main():
     ap.add_argument("--out-dir", required=True, help="Output directory for trimmed MP4s and clips_meta.json")
     ap.add_argument("--pairs-json", default=None, help="Optional JSON mapping clip tag -> [start_kf, end_kf] or {video, start_kf, end_kf}")
     ap.add_argument("--manual-trims-json", default=None, help="Optional JSON mapping clip tag -> [t_start, t_end]")
-    ap.add_argument("--fps", type=int, default=30, help="Target FPS (30 recommended, 60 for high-refresh)")
-    ap.add_argument("--crf", type=int, default=17, help="H.264 CRF quality (lower is sharper)")
+    ap.add_argument("--fps", type=int, default=0, help="Target FPS (0 = preserve native source FPS to prevent 24->30 pulldown stutter; 30/60 when using --smooth-anime)")
+    ap.add_argument("--crf", type=int, default=18, help="H.264 CRF quality (lower is sharper)")
     ap.add_argument("--smooth-anime", action="store_true", help="Apply Bidirectional DIS optical-flow smoothing for 12fps-on-twos anime clips")
     ap.add_argument("--qa-img", default=None, help="Optional output path for QA contact sheet JPG")
     args = ap.parse_args()
@@ -298,7 +316,7 @@ def main():
 
         out_p = os.path.abspath(os.path.join(args.out_dir, f"{tag}.mp4"))
         if args.smooth_anime:
-            encode_smooth_anime(raw_p, t0, t1, out_p, args.fps, args.crf)
+            encode_smooth_anime(raw_p, t0, t1, out_p, args.fps if args.fps > 0 else 30, args.crf)
         else:
             encode_standard(raw_p, t0, t1, out_p, args.fps, args.crf)
 

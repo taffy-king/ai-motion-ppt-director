@@ -74,10 +74,9 @@ version: 1.0.0
 python scripts/prepare_videos.py \
   --assets-dir "<素材目录>" \
   --out-dir "<工作目录>/videos_trimmed" \
-  --pairs-json "<工作目录>/pairs.json" \
-  --fps 30
+  --pairs-json "<工作目录>/pairs.json"
 ```
-- 自动检测并裁掉开头静止帧与结尾僵站废帧（不倍速、不跳帧），静音封装为 1080p H.264（单关键帧防尾帧发糊），输出 `clips_meta.json`（含精确时长与 `text_delay_ms = duration × 0.85`）和 `qa_videos_grid.jpg`。
+- 自动检测并裁掉开头静止帧与结尾僵站废帧（默认保留原片真实帧率，避免 24fps 硬转 30fps 产生抽帧卡顿），静音封装为 PowerPoint 硬件秒解的 1080p H.264 Main 档位（无 B 帧 + 1 秒关键帧防起播卡顿），输出 `clips_meta.json`（含精确时长与 `text_delay_ms = duration × 0.85`）和 `qa_videos_grid.jpg`。
 - 如视频来自豆包免费版且呈现 12fps 一拍二微卡顿，可加 `--smooth-anime` 开启双向光流去重补帧。
 - **检查**：查看 `qa_videos_grid.jpg` 与输出的 `MAE(start, end)`，若某段视频尾帧与目标底图偏差过大或出现闪切/变脸，立刻指出具体哪一段让用户重抽该段。
 
