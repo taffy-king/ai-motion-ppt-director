@@ -1,8 +1,8 @@
-# AI Motion PPT Director（AI 无缝大动效 PPT 总导演技能）
+# AI Motion PPT Director（通用 AI 无缝大动效 PPT 总导演技能）
 
-> 把任意动漫/游戏角色、IP、品牌或主题，做成**翻页自带首尾帧 3D 纵深转场、零黑闪、防误触、文字与 Excel 图表 100% 原生可编辑**的 `.pptx` 演示文稿。
+> 一套**通用的 Agent Skill**：把任意动漫/游戏角色、IP、品牌或主题，做成**翻页自带首尾帧 3D 纵深转场、零黑闪、防误触、文字与 Excel 图表 100% 原生可编辑**的 `.pptx` 演示文稿。
 
-一套同时面向 **电脑豆包（「插件 · 技能」+ 工作任务）** 与 **Antigravity / Claude Code / Cursor** 等通用 Agent 客户端封装的标准化 Skill。
+遵循标准 Agent Skills 规范，**一份技能通用于所有支持 Skill 的 AI 客户端**（如电脑豆包、Antigravity、Claude Code、Cursor 等）。配套视频教程中将选用**上手门槛最低的电脑豆包**作为全程演示环境，其他客户端用法完全一致。
 
 ---
 
@@ -28,16 +28,16 @@
 
 ---
 
-## 快速安装与使用
+## 快速安装与使用（通用技能，任选你习惯的客户端）
 
-### 方式一：导入「电脑豆包 · 插件与技能」（最推荐给教程观众）
+### 方式一：下载 `.zip` 直接导入（零命令行，适合电脑豆包等桌面客户端）
 
-1. 打开本仓库右侧 **[Releases](../../releases)**，下载最新版的 **`ai-motion-ppt-director.zip`**（无需解压，压缩包根目录直接包含 `SKILL.md`）。
-2. 打开 **电脑版豆包** → 左侧点击 **「插件 · 技能」** → 导入 / 上传 `ai-motion-ppt-director.zip`。
-3. 新建对话或工作任务，直接发出指令即可启动导演访谈：
+1. 打开本仓库右侧 **[Releases](../../releases)**，下载最新版的 **`ai-motion-ppt-director.zip`**（无需解压，根目录直接为 `SKILL.md`）。
+2. 导入到你使用的支持 Skill 的 AI 客户端中（教程以门槛最低的**电脑豆包**演示：左侧点 **「插件 · 技能」** → 上传该 `.zip` 即可）。
+3. 启用技能后，直接发一句话启动总导演访谈：
    > `用 ai-motion-ppt-director 技能，帮我制作一个符合雪之下雪乃气质的 15 页无缝大动效 PPT`
 
-### 方式二：Antigravity / Claude Code / Cursor 等通用 Agent 客户端
+### 方式二：命令行 / Git 安装（适合 Antigravity / Claude Code / Cursor 等）
 
 ```bash
 # 克隆到本地技能目录（或直接放入工作区 .skills/ 目录）
