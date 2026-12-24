@@ -1,0 +1,106 @@
+{
+  "title": "雪之下雪乃主题 · 校园课题答辩模板（示例蓝图）",
+  "theme": {
+    "preset": "anime_clean",
+    "font_cn": "微软雅黑",
+    "font_en": "Segoe UI",
+    "primary": "#2B6CB0",
+    "secondary": "#1B2A4A",
+    "accent": "#C94A5A",
+    "dark_ink": "#1A2233",
+    "muted_ink": "#56637A",
+    "card_bg": "#FFFFFF",
+    "card_border": "#C5D6EC",
+    "badge_text": "#FFFFFF",
+    "soft_tint": "#EDF4FC"
+  },
+  "slides": [
+    {
+      "id": "P01",
+      "layout": "cover",
+      "static_kf": "KF1",
+      "clip": null,
+      "kf_key": "KF1",
+      "badge": "SERVICE CLUB // 侍奉部课题汇报",
+      "main_title": "校园效率研究与课题答辩",
+      "subtitle": "清冷系日系番剧无缝大动效模板",
+      "meta_line": "汇报人：雪之下雪乃"
+    },
+    {
+      "id": "P02",
+      "layout": "toc",
+      "clip": "T1",
+      "kf_key": "KF2",
+      "title": "目录导览",
+      "eng_tag": "CONTENTS // 04",
+      "items": [
+        {"num": "01", "title": "课题背景与问题定义", "desc": "明确核心矛盾与调研边界，建立分析基准"},
+        {"num": "02", "title": "多维数据调研分析", "desc": "基于定量问卷与对比指标提炼关键结论"},
+        {"num": "03", "title": "核心解法与对比评估", "desc": "横向评估备选方案并锁定最优执行路径"},
+        {"num": "04", "title": "阶段总结与行动计划", "desc": "输出落地时间表、风险预案与复盘机制"}
+      ]
+    },
+    {
+      "id": "P03",
+      "layout": "chapter",
+      "clip": "T2",
+      "kf_key": "KF3",
+      "chapter_num": "PART 01",
+      "chapter_title": "课题背景与问题定义",
+      "chapter_subtitle": "拒绝情绪化假设，从可验证的一手现象切入拆解本质问题。",
+      "bullets": [
+        "现状痛点定位：信息分散导致协作决策周期拉长",
+        "研究目标设定：建立标准化输入与可量化复盘机制"
+      ]
+    },
+    {
+      "id": "P04",
+      "layout": "comparison",
+      "clip": "T3",
+      "kf_key": "KF4",
+      "title": "传统模式与优化方案对比",
+      "eng_tag": "COMPARISON",
+      "left_col": {
+        "header": "传统经验做法",
+        "points": [
+          "依赖口头沟通，需求边界模糊易返工",
+          "缺少统一模板，成果质量波动较大",
+          "无节点验收，临近截止才暴露风险"
+        ]
+      },
+      "right_col": {
+        "header": "结构化标准方案",
+        "points": [
+          "先访谈锁定目标与验收指标再启动",
+          "固定模块化框架，兼顾效率与质感",
+          "分阶段透明交付，问题早发现早闭环"
+        ]
+      },
+      "takeaway": "核心结论：把模糊经验沉淀为可复用的检查清单，返工率直降 60%。"
+    },
+    {
+      "id": "P05",
+      "layout": "chart_column",
+      "clip": "T4",
+      "kf_key": "KF5",
+      "title": "季度执行效率与满意度变化",
+      "eng_tag": "NATIVE EXCEL CHART",
+      "chart_title": "四阶段核心指标对比（右键可编辑数据）",
+      "categories": ["阶段一", "阶段二", "阶段三", "阶段四"],
+      "series": [
+        {"name": "完成效率指数", "values": [52, 68, 84, 95]},
+        {"name": "成员满意度", "values": [60, 74, 88, 96]}
+      ],
+      "takeaway": "引入标准化流程后，第四阶段综合效率较基线提升 82.7%。"
+    },
+    {
+      "id": "P06",
+      "layout": "ending",
+      "clip": "T6",
+      "kf_key": "KF6",
+      "main_title": "感谢各位老师聆听",
+      "subtitle": "THANK YOU FOR YOUR ATTENTION",
+      "contact_tags": ["欢迎提问交流 Q&A", "雪之下雪乃主题模板"]
+    }
+  ]
+}
