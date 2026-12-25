@@ -51,14 +51,14 @@
   "takeaway": "可选底部总结金句条"
 }
 ```
-- `static_kf`：仅第 1 页封面使用静态底图文件名（如 `"KF1.png"` 或绝对路径），此时 `clip` 设 `null`。
+- `static_kf`：仅第 1 页封面使用静态底图键名或路径（推荐填 `"KF1"`；也兼容 `"KF1.png"`、原文件名或绝对路径），此时 `clip` 设 `null`。
 - `clip`：第 2～N 页填入 `clips_meta.json` 中的片段名（如 `"T1"`..`"T6"`）。
 - `kf_key`：该页最终定格对应的底图名（如 `"KF2"`），用于自动从 `safe_boxes.json` 读取该底图的留白安全框。
 - `safe_box`：可选覆盖 `[left, top, width, height]`（单位英寸，画布 `13.333 × 7.5`）；填 `null` 则自动采用 `safe_boxes.json` 的检测结果！
 
 ---
 
-## 三、11 种原生可编辑版式（`layout` 字段）
+## 三、12 种原生可编辑版式（`layout` 字段）
 
 所有版式均在当前页的 `safe_box` 内自动按比例排布，**100% 为原生 PowerPoint/WPS 可编辑对象**：
 

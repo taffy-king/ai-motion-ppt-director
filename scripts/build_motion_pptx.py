@@ -14,9 +14,11 @@ import argparse
 import json
 import os
 import re
+import tempfile
 from pathlib import Path
 
 from lxml import etree
+from PIL import Image as PILImage
 from pptx import Presentation
 from pptx.chart.data import CategoryChartData
 from pptx.dml.color import RGBColor
@@ -154,6 +156,9 @@ class Theme:
         self.tilt = float(base["tilt"])
         self.hard_shadow = bool(base["hard_shadow"])
         self.border_pt = float(base["border_pt"])
+        card_luma = 0.299 * self.card_bg[0] + 0.587 * self.card_bg[1] + 0.114 * self.card_bg[2]
+        self.is_dark = (preset == "cyber_neon") or (card_luma < 110)
+        self.heading_ink = self.dark_ink if self.is_dark else self.secondary
 
 
 def add_rect(slide, left, top, width, height, fill_color, border_color=None,
@@ -415,13 +420,62 @@ def set_slide_timing_native(slide, video_shape_id, animated_groups,
             etree.SubElement(bldLst, _p("bldP"), spid=str(spid), grpId="0")
 
 
-def add_background(prs, slide, spec_slide, clips_meta, safe_boxes, static_qa=False, wps_fallback=False):
+_PPTX_NATIVE_FORMATS = {"PNG", "JPEG", "BMP", "GIF", "TIFF", "WMF"}
+
+
+def _pptx_safe_image(path: str, img_cache: dict, tmp_dir: str) -> str:
+    """Ensure image is in a python-pptx supported format (converts WEBP / exotic formats to temp PNG)."""
+    abs_p = os.path.abspath(path)
+    if abs_p in img_cache:
+        return img_cache[abs_p]
+    try:
+        with PILImage.open(abs_p) as im:
+            fmt = (im.format or "").upper()
+            if fmt in _PPTX_NATIVE_FORMATS:
+                img_cache[abs_p] = abs_p
+                return abs_p
+            out_p = os.path.join(tmp_dir, f"img_{len(img_cache):03d}.png")
+            im.convert("RGBA" if "A" in im.getbands() else "RGB").save(out_p, format="PNG")
+            img_cache[abs_p] = out_p
+            return out_p
+    except Exception:
+        img_cache[abs_p] = abs_p
+        return abs_p
+
+
+def _resolve_static_kf(static_kf: str, spec_slide: dict, safe_boxes: dict, clips_meta: dict) -> str:
+    """Resolve static_kf whether caller passed 'KF1', 'KF1.png', original filename, or absolute path."""
+    if os.path.isabs(static_kf) and os.path.isfile(static_kf):
+        return static_kf
+    if static_kf in safe_boxes and os.path.isfile(safe_boxes[static_kf].get("path", "")):
+        return safe_boxes[static_kf]["path"]
+    stem = Path(static_kf).stem
+    if stem in safe_boxes and os.path.isfile(safe_boxes[stem].get("path", "")):
+        return safe_boxes[stem]["path"]
+    kf_key = spec_slide.get("kf_key")
+    if kf_key and kf_key in safe_boxes and os.path.isfile(safe_boxes[kf_key].get("path", "")):
+        return safe_boxes[kf_key]["path"]
+    for info in (clips_meta or {}).values():
+        if not isinstance(info, dict):
+            continue
+        if info.get("start_kf_key") in (static_kf, stem, kf_key) and os.path.isfile(info.get("start_kf", "")):
+            return info["start_kf"]
+        if info.get("end_kf_key") in (static_kf, stem, kf_key) and os.path.isfile(info.get("end_kf", "")):
+            return info["end_kf"]
+    if os.path.isfile(static_kf):
+        return static_kf
+    raise FileNotFoundError(f"Slide {spec_slide.get('id')} cannot resolve static_kf '{static_kf}'")
+
+
+def add_background(prs, slide, spec_slide, clips_meta, safe_boxes, static_qa=False,
+                   wps_fallback=False, img_cache=None, tmp_dir=None):
+    img_cache = img_cache if img_cache is not None else {}
     static_kf = spec_slide.get("static_kf")
     clip_tag = spec_slide.get("clip")
     if static_kf:
-        kf_path = static_kf
-        if not os.path.isabs(kf_path) and kf_path in safe_boxes:
-            kf_path = safe_boxes[kf_path]["path"]
+        kf_path = _resolve_static_kf(static_kf, spec_slide, safe_boxes, clips_meta)
+        if tmp_dir:
+            kf_path = _pptx_safe_image(kf_path, img_cache, tmp_dir)
         slide.shapes.add_picture(kf_path, 0, 0, prs.slide_width, prs.slide_height)
         return None, 0
 
@@ -430,16 +484,18 @@ def add_background(prs, slide, spec_slide, clips_meta, safe_boxes, static_qa=Fal
 
     info = clips_meta[clip_tag]
     if static_qa:
-        slide.shapes.add_picture(info["end_kf"], 0, 0, prs.slide_width, prs.slide_height)
+        end_img = _pptx_safe_image(info["end_kf"], img_cache, tmp_dir) if tmp_dir else info["end_kf"]
+        slide.shapes.add_picture(end_img, 0, 0, prs.slide_width, prs.slide_height)
         return None, 0
 
+    start_img = _pptx_safe_image(info["start_kf"], img_cache, tmp_dir) if tmp_dir else info["start_kf"]
     if wps_fallback:
-        pic = slide.shapes.add_picture(info["start_kf"], 0, 0, prs.slide_width, prs.slide_height)
+        pic = slide.shapes.add_picture(start_img, 0, 0, prs.slide_width, prs.slide_height)
         pic.name = "WPS防黑闪底图"
 
     movie = slide.shapes.add_movie(
         info["path"], 0, 0, prs.slide_width, prs.slide_height,
-        poster_frame_image=info["start_kf"], mime_type="video/mp4",
+        poster_frame_image=start_img, mime_type="video/mp4",
     )
     movie.name = f"转场视频_{clip_tag}"
     for hl in movie._element.xpath('.//a:hlinkClick[@action="ppaction://media"]'):
@@ -587,7 +643,7 @@ def render_chapter(slide, th: Theme, sdef: dict, box):
     cy += 0.62
     t_sh = [
         add_text(slide, bx, cy, bw, 0.85, sdef.get("chapter_title", sdef.get("title", "章节标题")),
-                 font_size=30 if bw >= 4.6 else 25, bold=True, color=th.secondary,
+                 font_size=30 if bw >= 4.6 else 25, bold=True, color=th.heading_ink,
                  font_name=th.font_cn, valign=MSO_ANCHOR.MIDDLE, margin=(0, 0, 0, 0)),
         add_rect(slide, bx, cy + 0.90, min(2.2, bw * 0.42), 0.07, th.accent),
     ]
@@ -642,7 +698,7 @@ def render_cards_grid(slide, th: Theme, sdef: dict, box):
         tag = str(card.get("tag", f"0{idx+1}"))
         sh.append(add_text(slide, x + 0.18, y + 0.10, cw - 0.28, 0.34,
                            f"{tag}  {card.get('title', '')}",
-                           font_size=14 if ch >= 1.25 else 12.5, bold=True, color=th.secondary,
+                           font_size=14 if ch >= 1.25 else 12.5, bold=True, color=th.heading_ink,
                            font_name=th.font_cn, valign=MSO_ANCHOR.MIDDLE, margin=(0, 0, 0, 0)))
         sh.append(add_text(slide, x + 0.18, y + 0.44, cw - 0.30, max(0.32, ch - 0.52),
                            card.get("body", ""),
@@ -675,7 +731,8 @@ def render_comparison(slide, th: Theme, sdef: dict, box):
         sh = add_styled_card(slide, th, x, cy, cw, avail_h)
         sh.append(add_rect(slide, x, cy, cw, hdr_h, col_color, rounded=False))
         sh.append(add_text(slide, x + 0.10, cy + 0.01, cw - 0.20, hdr_h - 0.02, col.get("header", ""),
-                           font_size=12.5 if compact else 14, bold=True, color=th.white, font_name=th.font_cn,
+                           font_size=12.5 if compact else 14, bold=True,
+                           color=th.badge_text if idx == 1 else th.white, font_name=th.font_cn,
                            align=PP_ALIGN.CENTER, valign=MSO_ANCHOR.MIDDLE, margin=(0, 0, 0, 0)))
         pts = col.get("points", [])
         body = "\n".join([f"•  {pt}" for pt in pts])
@@ -889,7 +946,7 @@ def render_quadrant(slide, th: Theme, sdef: dict, box):
                            f"{q.get('tag', '')}  {q.get('title', '')}".strip(),
                            font_size=12, bold=True, color=th.white, font_name=th.font_cn,
                            valign=MSO_ANCHOR.MIDDLE, margin=(0, 0, 0, 0)))
-        sh.append(add_text(slide, x + 0.12, y + 0.44, cw - 0.24, ch - 0.52, q.get("body", ""),
+        sh.append(add_text(slide, x + 0.12, y + 0.44, cw - 0.24, max(0.25, ch - 0.52), q.get("body", ""),
                            font_size=11, color=th.dark_ink, font_name=th.font_cn, line_spacing=1.22))
         groups.append(gids(sh))
     return groups
@@ -923,11 +980,11 @@ def render_timeline(slide, th: Theme, sdef: dict, box):
                          font_size=11, bold=True, color=th.badge_text, font_name=th.font_en,
                          align=PP_ALIGN.CENTER, valign=MSO_ANCHOR.MIDDLE, margin=(0, 0, 0, 0)),
             ]
-            sh += add_styled_card(slide, th, x, cy + 0.58, cw, avail_h - 0.62)
+            sh += add_styled_card(slide, th, x, cy + 0.58, cw, max(0.60, avail_h - 0.62))
             sh.append(add_text(slide, x + 0.10, cy + 0.68, cw - 0.20, 0.42, st.get("title", ""),
-                               font_size=13, bold=True, color=th.secondary, font_name=th.font_cn,
+                               font_size=13, bold=True, color=th.heading_ink, font_name=th.font_cn,
                                valign=MSO_ANCHOR.MIDDLE, margin=(0, 0, 0, 0)))
-            sh.append(add_text(slide, x + 0.10, cy + 1.12, cw - 0.20, avail_h - 1.24, st.get("desc", ""),
+            sh.append(add_text(slide, x + 0.10, cy + 1.12, cw - 0.20, max(0.25, avail_h - 1.24), st.get("desc", ""),
                                font_size=11, color=th.muted_ink, font_name=th.font_cn, line_spacing=1.22))
             groups.append(gids(sh))
     else:
@@ -943,7 +1000,7 @@ def render_timeline(slide, th: Theme, sdef: dict, box):
                                font_size=11.5, bold=True, color=th.badge_text, font_name=th.font_en,
                                align=PP_ALIGN.CENTER, valign=MSO_ANCHOR.MIDDLE, margin=(0, 0, 0, 0)))
             sh.append(add_text(slide, bx + pw + 0.14, y + 0.06, bw - pw - 0.24, 0.34, st.get("title", ""),
-                               font_size=13, bold=True, color=th.secondary, font_name=th.font_cn,
+                               font_size=13, bold=True, color=th.heading_ink, font_name=th.font_cn,
                                valign=MSO_ANCHOR.MIDDLE, margin=(0, 0, 0, 0)))
             sh.append(add_text(slide, bx + pw + 0.14, y + 0.38, bw - pw - 0.24, max(0.30, rh - 0.44), st.get("desc", ""),
                                font_size=11, color=th.muted_ink, font_name=th.font_cn, line_spacing=1.18))
@@ -962,7 +1019,7 @@ def render_ending(slide, th: Theme, sdef: dict, box):
     main_sh = [
         add_rect(slide, bx + bw * 0.35, cy - 0.20, bw * 0.30, 0.07, th.accent),
         add_text(slide, bx, cy, bw, 0.95, sdef.get("main_title", "感谢观看与聆听"),
-                 font_size=36 if bw >= 5.0 else 28, bold=True, color=th.secondary,
+                 font_size=36 if bw >= 5.0 else 28, bold=True, color=th.heading_ink,
                  font_name=th.font_cn, align=PP_ALIGN.CENTER, valign=MSO_ANCHOR.MIDDLE),
         add_text(slide, bx, cy + 0.96, bw, 0.46, sdef.get("subtitle", "THANK YOU FOR WATCHING"),
                  font_size=14, bold=True, color=th.primary, font_name=th.font_en,
@@ -1013,22 +1070,25 @@ def build_deck(spec: dict, clips_meta: dict, safe_boxes: dict, out_path: str,
     prs.slide_height = Inches(SLIDE_H)
     th = Theme(spec.get("theme", {}))
 
-    for idx, sdef in enumerate(spec.get("slides", []), 1):
-        slide = prs.slides.add_slide(prs.slide_layouts[6])
-        vid_id, delay_ms = add_background(
-            prs, slide, sdef, clips_meta, safe_boxes,
-            static_qa=static_qa, wps_fallback=wps_fallback,
-        )
-        box = resolve_safe_box(sdef, safe_boxes)
-        layout = sdef.get("layout", "cards_grid")
-        renderer = LAYOUT_RENDERERS.get(layout, render_cards_grid)
-        groups = renderer(slide, th, sdef, box)
+    with tempfile.TemporaryDirectory(prefix="motion_pptx_img_") as tmp_dir:
+        img_cache = {}
+        for idx, sdef in enumerate(spec.get("slides", []), 1):
+            slide = prs.slides.add_slide(prs.slide_layouts[6])
+            vid_id, delay_ms = add_background(
+                prs, slide, sdef, clips_meta, safe_boxes,
+                static_qa=static_qa, wps_fallback=wps_fallback,
+                img_cache=img_cache, tmp_dir=tmp_dir,
+            )
+            box = resolve_safe_box(sdef, safe_boxes)
+            layout = sdef.get("layout", "cards_grid")
+            renderer = LAYOUT_RENDERERS.get(layout, render_cards_grid)
+            groups = renderer(slide, th, sdef, box)
 
-        if not static_qa and vid_id is not None:
-            set_slide_timing_native(slide, vid_id, groups, base_delay_ms=delay_ms, step_ms=70, anim_dur_ms=280)
+            if not static_qa and vid_id is not None:
+                set_slide_timing_native(slide, vid_id, groups, base_delay_ms=delay_ms, step_ms=70, anim_dur_ms=280)
 
-    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
-    prs.save(out_path)
+        os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+        prs.save(out_path)
     tag = "STATIC QA" if static_qa else "MOTION PPTX"
     print(f"[{tag}] Saved {len(prs.slides)} slides -> {out_path} ({os.path.getsize(out_path)/1024/1024:.2f} MB)")
 

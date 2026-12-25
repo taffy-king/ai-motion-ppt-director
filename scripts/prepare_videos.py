@@ -397,16 +397,25 @@ def encode_smooth_anime(raw_p: str, t0: float, t1: float, out_p: str, fps_out: i
     src_fps = cap.get(cv2.CAP_PROP_FPS) or 24.0
     total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     s_f = max(0, int(round(t0 * src_fps)))
-    e_f = min(total - 1, int(round(t1 * src_fps)))
-    cap.set(cv2.CAP_PROP_POS_FRAMES, s_f)
+    e_f = int(round(t1 * src_fps))
+    if total > 0:
+        e_f = min(total - 1, e_f)
+        cap.set(cv2.CAP_PROP_POS_FRAMES, s_f)
+        cur_idx = s_f
+    else:
+        cur_idx = 0
 
     uniq_frames = []
     uniq_times = []
     prev_small = None
-    for idx in range(s_f, e_f + 1):
+    while cur_idx <= e_f:
         ok, fr = cap.read()
         if not ok:
             break
+        idx = cur_idx
+        cur_idx += 1
+        if idx < s_f:
+            continue
         if fr.shape[1] != 1920 or fr.shape[0] != 1080:
             fr = cv2.resize(fr, (1920, 1080), interpolation=cv2.INTER_LANCZOS4)
         sm = cv2.resize(fr, (160, 90), interpolation=cv2.INTER_AREA).astype(np.float32)
@@ -416,6 +425,8 @@ def encode_smooth_anime(raw_p: str, t0: float, t1: float, out_p: str, fps_out: i
             uniq_times.append(rel_t)
             prev_small = sm
     cap.release()
+    if not uniq_frames:
+        raise RuntimeError(f"No frames decoded from {raw_p} in [{t0:.2f}s, {t1:.2f}s]")
 
     dur = max(0.2, uniq_times[-1] if uniq_times else (t1 - t0))
     n_out = max(2, int(round(dur * fps_out)))

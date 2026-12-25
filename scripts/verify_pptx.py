@@ -107,15 +107,25 @@ def try_render_qa_grid(static_pptx: str, qa_dir: str):
     os.makedirs(qa_dir, exist_ok=True)
     pngs = []
 
+    # Clean stale rendered slide PNGs from prior runs
+    for old_png in Path(qa_dir).glob("*.png"):
+        if old_png.stem.lower().startswith(("slide", "幻灯片")):
+            try:
+                old_png.unlink()
+            except OSError:
+                pass
+
     # Method 1: Windows Microsoft PowerPoint COM
     if sys.platform == "win32":
         try:
             import win32com.client
             app = win32com.client.Dispatch("PowerPoint.Application")
+            had_open = app.Presentations.Count > 0
             pres = app.Presentations.Open(os.path.abspath(static_pptx), WithWindow=False)
             pres.Export(os.path.abspath(qa_dir), "PNG", 960, 540)
             pres.Close()
-            app.Quit()
+            if not had_open and app.Presentations.Count == 0:
+                app.Quit()
             pngs = sorted(
                 Path(qa_dir).glob("*.PNG"),
                 key=lambda p: int("".join(c for c in p.stem if c.isdigit()) or "0"),
