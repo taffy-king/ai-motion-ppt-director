@@ -128,27 +128,110 @@ def detect_card_box(img_bgr: np.ndarray, is_cover: bool = False):
     }
 
 
+def _load_kf_mapping(assets_dir: str, out_json: str, clips_meta_arg: str = None, kf_map_arg: str = None):
+    """Load exact KF1..KFn -> image path mapping produced by prepare_videos.py (supports unnumbered/random filenames).
+    Auto-discovers sibling videos_trimmed/keyframes_map.json or clips_meta.json next to --out-json even if omitted!"""
+    assets_abs = os.path.normcase(os.path.abspath(assets_dir))
+
+    def _from_kf_map(path: str):
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        out = {}
+        for k, v in data.items():
+            if re.match(r"^KF\d+$", str(k)) and isinstance(v, str) and os.path.isfile(v):
+                out[k] = os.path.abspath(v)
+        return out
+
+    def _from_clips_meta(path: str):
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        out = {}
+        for info in data.values():
+            if not isinstance(info, dict):
+                continue
+            for kk, pk in (("start_kf_key", "start_kf"), ("end_kf_key", "end_kf")):
+                k = info.get(kk)
+                p = info.get(pk)
+                if k and re.match(r"^KF\d+$", str(k)) and p and os.path.isfile(p):
+                    out[k] = os.path.abspath(p)
+        return out
+
+    def _belongs_to_assets(mapping: dict) -> bool:
+        if not mapping:
+            return False
+        return any(os.path.normcase(os.path.dirname(p)) == assets_abs for p in mapping.values())
+
+    # 1. Explicit args first
+    if kf_map_arg and os.path.isfile(kf_map_arg):
+        m = _from_kf_map(kf_map_arg)
+        if m:
+            return m, kf_map_arg
+    if clips_meta_arg and os.path.isfile(clips_meta_arg):
+        sib_km = os.path.join(os.path.dirname(os.path.abspath(clips_meta_arg)), "keyframes_map.json")
+        if os.path.isfile(sib_km):
+            m = _from_kf_map(sib_km)
+            if m:
+                return m, sib_km
+        m = _from_clips_meta(clips_meta_arg)
+        if m:
+            return m, clips_meta_arg
+
+    # 2. Automatic sibling discovery relative to --out-json (only accepted if paths belong to --assets-dir!)
+    out_dir = os.path.dirname(os.path.abspath(out_json))
+    for cand_type, cand_path in (
+        ("km", os.path.join(out_dir, "videos_trimmed", "keyframes_map.json")),
+        ("cm", os.path.join(out_dir, "videos_trimmed", "clips_meta.json")),
+        ("km", os.path.join(out_dir, "keyframes_map.json")),
+        ("cm", os.path.join(out_dir, "clips_meta.json")),
+    ):
+        if os.path.isfile(cand_path):
+            try:
+                m = _from_kf_map(cand_path) if cand_type == "km" else _from_clips_meta(cand_path)
+                if _belongs_to_assets(m):
+                    return m, cand_path
+            except Exception:
+                continue
+    return {}, None
+
+
 def main():
     ap = argparse.ArgumentParser(description="Detect blank content card safe boxes on PPT keyframes.")
     ap.add_argument("--assets-dir", required=True, help="Directory containing keyframe PNG/JPG files")
     ap.add_argument("--out-json", required=True, help="Output JSON path for safe_boxes.json")
+    ap.add_argument("--clips-meta", default=None, help="Optional clips_meta.json from prepare_videos.py for auto-matched KF1..KFn order")
+    ap.add_argument("--keyframes-map", default=None, help="Optional keyframes_map.json from prepare_videos.py")
     ap.add_argument("--qa-img", default=None, help="Output QA visual overlay JPG path")
     args = ap.parse_args()
 
-    p = Path(args.assets_dir)
-    img_files = sorted([f for f in p.iterdir() if f.is_file() and f.suffix.lower() in IMAGE_EXTS])
-    if not img_files:
-        raise FileNotFoundError(f"No keyframe images found in {args.assets_dir}")
+    kf_mapping, map_src = _load_kf_mapping(args.assets_dir, args.out_json, args.clips_meta, args.keyframes_map)
+    ordered_items = []  # list of (kf_key, Path)
+
+    if kf_mapping:
+        print(f"[SAFE-BOX] Loaded visually matched KF mapping from {map_src} ({len(kf_mapping)} keyframes)")
+        for k in sorted(kf_mapping.keys(), key=lambda s: int(re.sub(r"\D", "", s) or "0")):
+            ordered_items.append((k, Path(kf_mapping[k])))
+    else:
+        p = Path(args.assets_dir)
+        img_files = sorted([
+            f for f in p.iterdir()
+            if f.is_file()
+            and f.suffix.lower() in IMAGE_EXTS
+            and not f.name.lower().startswith(("qa_", "preview_", ".", "_"))
+        ])
+        if not img_files:
+            raise FileNotFoundError(f"No keyframe images found in {args.assets_dir}")
+        for idx, f in enumerate(img_files, 1):
+            m = re.match(r"^(?:KF|kf|图)0*(\d{1,2})(?:[^0-9]|$)", f.stem) or re.match(r"^0*(\d{1,2})(?:[_ -]|$)", f.stem)
+            kf_key = f"KF{int(m.group(1))}" if (m and 1 <= int(m.group(1)) <= 30) else f"KF{idx}"
+            ordered_items.append((kf_key, f))
 
     results = {}
     tiles = []
 
-    for idx, f in enumerate(img_files, 1):
+    for kf_key, f in ordered_items:
         im = cv2.imdecode(np.fromfile(str(f), dtype=np.uint8), cv2.IMREAD_COLOR)
         if im is None:
             continue
-        m = re.match(r"^(?:KF|kf|图)?0*(\d+)", f.stem)
-        kf_key = f"KF{int(m.group(1))}" if m else f"KF{idx}"
         is_cover = (kf_key == "KF1") or ("cover" in f.stem.lower()) or ("封面" in f.stem)
 
         info = detect_card_box(im, is_cover=is_cover)

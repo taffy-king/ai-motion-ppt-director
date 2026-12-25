@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
-"""Universal video trimmer & normalizer for AI Motion PPT transitions.
+"""Universal video trimmer, visual auto-matcher & normalizer for AI Motion PPT transitions.
+
+Supports BOTH standard naming (KF1..KFn + T1..Tm) AND completely arbitrary/unnumbered
+downloads (e.g. 'Download (1).mp4', 'image_20261225.png') via automatic OpenCV first/last-frame
+visual similarity matching + directed relay-graph topology inference.
 
 Trims dead frozen intro/tail frames without speeding up motion, optional
 bidirectional DIS optical-flow smoothing for 12fps-on-twos anime renders,
-re-encodes clean 1080p muted H.264 with single-GOP landing crispness, and
-writes clips_meta.json + qa_videos_grid.jpg.
+re-encodes clean 1080p muted H.264 Main (zero B-frame, 1s GOP, native FPS by default),
+and writes clips_meta.json + keyframes_map.json + qa_videos_grid.jpg.
 """
 
 import argparse
@@ -21,29 +25,41 @@ import numpy as np
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm"}
+IGNORED_PREFIXES = ("qa_", "preview_", ".", "_")
+
+
+def _is_candidate_asset(f: Path) -> bool:
+    return f.is_file() and not f.name.lower().startswith(IGNORED_PREFIXES)
 
 
 def discover_assets(assets_dir: str):
-    """Discover keyframes (KF1..KFn or 01_..0n_) and transition videos (T1..Tm)."""
+    """Discover explicit keyframes (KF1..KFn / 图1 / 01_xxx) and videos (T1..Tm / V1 / 视频1),
+    plus return complete lists of all candidate image & video files for visual auto-matching."""
     p = Path(assets_dir)
     kfs = {}
     vids = {}
+    all_imgs = []
+    all_vids = []
     for f in sorted(p.iterdir()):
-        if not f.is_file():
+        if not _is_candidate_asset(f):
             continue
         ext = f.suffix.lower()
         stem = f.stem
+        abs_p = str(f.resolve())
         if ext in IMAGE_EXTS:
-            m = re.match(r"^(?:KF|kf|图)?0*(\d+)", stem)
-            if m:
-                kfs[f"KF{int(m.group(1))}"] = str(f.resolve())
-            kfs[f.name] = str(f.resolve())
-            kfs[stem] = str(f.resolve())
+            all_imgs.append(abs_p)
+            # Only treat 1-2 digit indices (1..30) as explicit KF numbers; never match dates like 20261225!
+            m = re.match(r"^(?:KF|kf|图)0*(\d{1,2})(?:[^0-9]|$)", stem) or re.match(r"^0*(\d{1,2})(?:[_ -]|$)", stem)
+            if m and 1 <= int(m.group(1)) <= 30:
+                kfs[f"KF{int(m.group(1))}"] = abs_p
+            kfs[f.name] = abs_p
+            kfs[stem] = abs_p
         elif ext in VIDEO_EXTS:
-            m = re.match(r"^(?:T|t|V|v|视频)?0*(\d+)", stem)
-            if m:
-                vids[f"T{int(m.group(1))}"] = str(f.resolve())
-    return kfs, vids
+            all_vids.append(abs_p)
+            m = re.match(r"^(?:T|t|V|v|视频)0*(\d{1,2})(?:[^0-9]|$)", stem) or re.match(r"^0*(\d{1,2})(?:[_ -]|$)", stem)
+            if m and 1 <= int(m.group(1)) <= 30:
+                vids[f"T{int(m.group(1))}"] = abs_p
+    return kfs, vids, all_imgs, all_vids
 
 
 def build_default_pairs(kfs: dict, vids: dict):
@@ -63,7 +79,7 @@ def build_default_pairs(kfs: dict, vids: dict):
         ]
         for tk, k1, k2 in chain:
             if tk in vids and k1 in kfs and k2 in kfs:
-                pairs[tk] = (kfs[k1], kfs[k2])
+                pairs[tk] = (vids[tk], kfs[k1], kfs[k2], k1, k2)
         return pairs
 
     # Linear relay fallback: T_i connects KF_i -> KF_{i+1}
@@ -71,8 +87,230 @@ def build_default_pairs(kfs: dict, vids: dict):
         idx = int(re.sub(r"\D", "", tk))
         k1, k2 = f"KF{idx}", f"KF{idx + 1}"
         if k1 in kfs and k2 in kfs:
-            pairs[tk] = (kfs[k1], kfs[k2])
+            pairs[tk] = (vids[tk], kfs[k1], kfs[k2], k1, k2)
     return pairs
+
+
+def _sample_video_ends(vp: str):
+    """Return small (160x90 float32) frames sampled from the first ~0.5s and last ~0.5s of a video."""
+    cap = cv2.VideoCapture(vp)
+    fps = cap.get(cv2.CAP_PROP_FPS) or 24.0
+    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    frs = []
+    # Read sequentially for short clips (<= 240 frames) to avoid inaccurate seek on some MP4s
+    if 0 < total <= 260:
+        while True:
+            ok, fr = cap.read()
+            if not ok:
+                break
+            frs.append(cv2.resize(fr, (160, 90), interpolation=cv2.INTER_AREA).astype(np.float32))
+        cap.release()
+        if not frs:
+            return [], []
+        n = len(frs)
+        span = max(2, min(n - 1, int(round(fps * 0.50))))
+        s_idx = sorted({min(n - 1, int(round(i * span / 4.0))) for i in range(5)})
+        e_idx = sorted({max(0, n - 1 - int(round(i * span / 4.0))) for i in range(5)})
+        return [frs[i] for i in s_idx], [frs[i] for i in e_idx]
+
+    # Longer clip fallback: read head and seek tail
+    head = []
+    for _ in range(min(18, max(5, int(round(fps * 0.55))))):
+        ok, fr = cap.read()
+        if not ok:
+            break
+        head.append(cv2.resize(fr, (160, 90), interpolation=cv2.INTER_AREA).astype(np.float32))
+    tail = []
+    if total > 20:
+        cap.set(cv2.CAP_PROP_POS_FRAMES, max(0, total - max(12, int(round(fps * 0.55)))))
+        while True:
+            ok, fr = cap.read()
+            if not ok:
+                break
+            tail.append(cv2.resize(fr, (160, 90), interpolation=cv2.INTER_AREA).astype(np.float32))
+    cap.release()
+    return head[:: max(1, len(head) // 5)][:5], tail[:: max(1, len(tail) // 5)][-5:]
+
+
+def _quick_pair_mae(vp: str, k1_p: str, k2_p: str):
+    head, tail = _sample_video_ends(vp)
+    if not head or not tail:
+        return 999.0, 999.0
+    ks, ke = img_small(k1_p), img_small(k2_p)
+    ms = min(float(np.mean(np.abs(fr - ks))) for fr in head)
+    me = min(float(np.mean(np.abs(fr - ke))) for fr in tail)
+    return ms, me
+
+
+def visual_auto_match(all_imgs: list, all_vids: list):
+    """Automatically match arbitrary/unnumbered videos & keyframe images by visual first/last-frame
+    pixel similarity, then infer exact KF1..KFn & T1..Tm order from the directed relay graph!"""
+    if not all_imgs or not all_vids:
+        return {}, {}
+
+    img_vecs = {}
+    for ip in all_imgs:
+        try:
+            img_vecs[ip] = img_small(ip)
+        except Exception:
+            continue
+    if not img_vecs:
+        return {}, {}
+
+    # 1. Match every video's start & end frames against all candidate images
+    raw_edges = {}  # (start_img, end_img) -> (combined_mae, vp, s_mae, e_mae)
+    for vp in all_vids:
+        head, tail = _sample_video_ends(vp)
+        if not head or not tail:
+            continue
+        start_scores = sorted(
+            ((min(float(np.mean(np.abs(fr - vec))) for fr in head), ip) for ip, vec in img_vecs.items()),
+            key=lambda x: x[0],
+        )
+        end_scores = sorted(
+            ((min(float(np.mean(np.abs(fr - vec))) for fr in tail), ip) for ip, vec in img_vecs.items()),
+            key=lambda x: x[0],
+        )
+        s_mae, s_img = start_scores[0]
+        e_mae, e_img = end_scores[0]
+        # Avoid self-loop if a runner-up image is also close
+        if s_img == e_img and len(end_scores) > 1:
+            if end_scores[1][0] <= start_scores[1][0]:
+                e_mae, e_img = end_scores[1]
+            else:
+                s_mae, s_img = start_scores[1]
+        if s_mae > 32.0 or e_mae > 32.0:
+            print(f"[AUTO-MATCH WARN] Weak match for {os.path.basename(vp)}: "
+                  f"{os.path.basename(s_img)}({s_mae:.1f}) -> {os.path.basename(e_img)}({e_mae:.1f})")
+        key = (s_img, e_img)
+        comb = s_mae + e_mae
+        if key not in raw_edges:
+            raw_edges[key] = (comb, vp, s_mae, e_mae)
+        else:
+            old_comb, old_vp, _, _ = raw_edges[key]
+            if comb < old_comb:
+                print(f"[AUTO-MATCH] Duplicate transition {os.path.basename(s_img)} -> {os.path.basename(e_img)}: "
+                      f"kept {os.path.basename(vp)} (MAE={comb:.1f}), skipped {os.path.basename(old_vp)} (MAE={old_comb:.1f})")
+                raw_edges[key] = (comb, vp, s_mae, e_mae)
+            else:
+                print(f"[AUTO-MATCH] Duplicate transition {os.path.basename(s_img)} -> {os.path.basename(e_img)}: "
+                      f"kept {os.path.basename(old_vp)} (MAE={old_comb:.1f}), skipped {os.path.basename(vp)} (MAE={comb:.1f})")
+
+    if not raw_edges:
+        return {}, {}
+
+    # 2. Build directed relay graph from matched active nodes (automatically ignores stray ref photos!)
+    out_adj = {}
+    in_deg = {}
+    out_deg = {}
+    active_nodes = set()
+    for (u, v), (comb, vp, sm, em) in raw_edges.items():
+        active_nodes.add(u)
+        active_nodes.add(v)
+        out_adj.setdefault(u, []).append((v, vp, sm, em))
+        in_deg[v] = in_deg.get(v, 0) + 1
+        in_deg.setdefault(u, 0)
+        out_deg[u] = out_deg.get(u, 0) + 1
+        out_deg.setdefault(v, 0)
+
+    def _cover_hint(p: str) -> int:
+        bn = os.path.basename(p).lower()
+        return 0 if any(tok in bn for tok in ("cover", "封面", "kf1", "kf01", "01_")) else 1
+
+    # Root = unique node with in_deg == 0 and out_deg > 0 (cover slide KF1!)
+    roots = [n for n in active_nodes if in_deg.get(n, 0) == 0 and out_deg.get(n, 0) > 0]
+    if roots:
+        roots.sort(key=lambda p: (_cover_hint(p), os.path.basename(p).lower()))
+        start_node = roots[0]
+    else:
+        # Closed cycle fallback: prefer cover hint or lowest in_deg
+        start_node = min(active_nodes, key=lambda p: (_cover_hint(p), in_deg.get(p, 0), os.path.basename(p).lower()))
+
+    # 3. Traverse directed relay graph cleanly:
+    #    Phase A: follow forward non-terminal nodes (out_deg > 0) -> KF1..KF5, T1..T4
+    #    Phase B: loop-back edges to already-visited nodes -> T5 (KF5 -> KF3)
+    #    Phase C: terminal/ending edges to out_deg == 0 nodes -> T6 (KF5 -> KF6), placing ending KF last!
+    node_order = []
+    visited = set()
+    used_edges = set()
+    ordered_edges = []  # (u, v, vp, sm, em)
+
+    def register_node(n):
+        if n not in visited:
+            visited.add(n)
+            node_order.append(n)
+
+    def walk_forward(cur):
+        register_node(cur)
+        while True:
+            cands = [e for e in out_adj.get(cur, []) if (cur, e[0]) not in used_edges]
+            # Prefer forward unvisited non-terminal nodes first
+            fwd_non_term = [e for e in cands if e[0] not in visited and out_deg.get(e[0], 0) > 0]
+            if fwd_non_term:
+                fwd_non_term.sort(key=lambda e: (-out_deg.get(e[0], 0), os.path.basename(e[0]).lower()))
+                nxt, vp, sm, em = fwd_non_term[0]
+                used_edges.add((cur, nxt))
+                ordered_edges.append((cur, nxt, vp, sm, em))
+                register_node(nxt)
+                cur = nxt
+                continue
+            break
+
+    walk_forward(start_node)
+
+    # Walk any remaining unvisited non-terminal branches reachable from visited nodes
+    changed = True
+    while changed:
+        changed = False
+        for u in list(node_order):
+            cands = [e for e in out_adj.get(u, []) if (u, e[0]) not in used_edges and e[0] not in visited and out_deg.get(e[0], 0) > 0]
+            if cands:
+                nxt, vp, sm, em = cands[0]
+                used_edges.add((u, nxt))
+                ordered_edges.append((u, nxt, vp, sm, em))
+                walk_forward(nxt)
+                changed = True
+                break
+
+    # Add loop-back edges (e.g., KF5 -> KF3) before terminal ending edges (KF5 -> KF6)!
+    for u in list(node_order):
+        loops = [e for e in out_adj.get(u, []) if (u, e[0]) not in used_edges and e[0] in visited]
+        loops.sort(key=lambda e: node_order.index(e[0]))
+        for nxt, vp, sm, em in loops:
+            used_edges.add((u, nxt))
+            ordered_edges.append((u, nxt, vp, sm, em))
+
+    # Add terminal/ending edges (out_deg == 0, e.g., KF5 -> KF6) last!
+    for u in list(node_order):
+        terms = [e for e in out_adj.get(u, []) if (u, e[0]) not in used_edges and e[0] not in visited]
+        terms.sort(key=lambda e: os.path.basename(e[0]).lower())
+        for nxt, vp, sm, em in terms:
+            used_edges.add((u, nxt))
+            ordered_edges.append((u, nxt, vp, sm, em))
+            register_node(nxt)
+
+    # Disconnected leftover components fallback (if user dropped partial clips)
+    for (u, v), (comb, vp, sm, em) in sorted(raw_edges.items(), key=lambda kv: os.path.basename(kv[1][1]).lower()):
+        if (u, v) not in used_edges:
+            register_node(u)
+            register_node(v)
+            used_edges.add((u, v))
+            ordered_edges.append((u, v, vp, sm, em))
+
+    kf_map = {f"KF{i}": path for i, path in enumerate(node_order, 1)}
+    path_to_kf = {path: k for k, path in kf_map.items()}
+
+    clip_jobs = {}
+    print("[AUTO-MATCH] Visual first/last-frame & relay-graph matching activated:")
+    for k, path in kf_map.items():
+        print(f"  {k} <- {os.path.basename(path)} (in={in_deg.get(path,0)}, out={out_deg.get(path,0)})")
+    for idx, (u, v, vp, sm, em) in enumerate(ordered_edges, 1):
+        tag = f"T{idx}"
+        k1, k2 = path_to_kf[u], path_to_kf[v]
+        clip_jobs[tag] = (vp, u, v, k1, k2)
+        print(f"  {tag}: {os.path.basename(vp)} -> {k1}({os.path.basename(u)}) -> {k2}({os.path.basename(v)}) [MAE=({sm:.1f},{em:.1f})]")
+
+    return clip_jobs, kf_map
 
 
 def resolve_ref(val: str, assets_dir: str, kfs: dict) -> str:
@@ -265,37 +503,62 @@ def main():
     ap.add_argument("--fps", type=int, default=0, help="Target FPS (0 = preserve native source FPS to prevent 24->30 pulldown stutter; 30/60 when using --smooth-anime)")
     ap.add_argument("--crf", type=int, default=18, help="H.264 CRF quality (lower is sharper)")
     ap.add_argument("--smooth-anime", action="store_true", help="Apply Bidirectional DIS optical-flow smoothing for 12fps-on-twos anime clips")
+    ap.add_argument("--auto-match", action="store_true", help="Force visual first/last-frame auto-matching even if files have numeric prefixes")
     ap.add_argument("--qa-img", default=None, help="Optional output path for QA contact sheet JPG")
     args = ap.parse_args()
 
     os.makedirs(args.out_dir, exist_ok=True)
-    kfs, vids = discover_assets(args.assets_dir)
+    kfs, vids, all_imgs, all_vids = discover_assets(args.assets_dir)
 
     manual_trims = {}
     if args.manual_trims_json and os.path.exists(args.manual_trims_json):
         with open(args.manual_trims_json, "r", encoding="utf-8") as f:
             manual_trims = json.load(f)
 
-    clip_jobs = {}
+    clip_jobs = {}  # tag -> (vp, k1_path, k2_path, k1_key, k2_key)
+    kf_map = {k: v for k, v in kfs.items() if re.match(r"^KF\d+$", k)}
+
     if args.pairs_json and os.path.exists(args.pairs_json):
         with open(args.pairs_json, "r", encoding="utf-8") as f:
             raw_pairs = json.load(f)
         for tag, spec in raw_pairs.items():
             if isinstance(spec, list) and len(spec) == 2:
                 vp = vids.get(tag) or os.path.join(args.assets_dir, f"{tag}.mp4")
-                k1, k2 = resolve_ref(spec[0], args.assets_dir, kfs), resolve_ref(spec[1], args.assets_dir, kfs)
+                k1_ref, k2_ref = spec[0], spec[1]
             elif isinstance(spec, dict):
                 vref = spec.get("video", f"{tag}.mp4")
                 vp = vref if os.path.isabs(vref) else os.path.join(args.assets_dir, vref)
-                k1 = resolve_ref(spec["start_kf"], args.assets_dir, kfs)
-                k2 = resolve_ref(spec["end_kf"], args.assets_dir, kfs)
+                k1_ref, k2_ref = spec["start_kf"], spec["end_kf"]
             else:
                 raise ValueError(f"Unsupported pairs entry for {tag}: {spec}")
-            clip_jobs[tag] = (vp, k1, k2)
+            k1_p, k2_p = resolve_ref(k1_ref, args.assets_dir, kfs), resolve_ref(k2_ref, args.assets_dir, kfs)
+            k1_k = k1_ref if re.match(r"^KF\d+$", str(k1_ref)) else os.path.basename(k1_p)
+            k2_k = k2_ref if re.match(r"^KF\d+$", str(k2_ref)) else os.path.basename(k2_p)
+            clip_jobs[tag] = (vp, k1_p, k2_p, k1_k, k2_k)
+            if re.match(r"^KF\d+$", k1_k):
+                kf_map[k1_k] = k1_p
+            if re.match(r"^KF\d+$", k2_k):
+                kf_map[k2_k] = k2_p
     else:
-        inferred = build_default_pairs(kfs, vids)
-        for tag, (k1, k2) in inferred.items():
-            clip_jobs[tag] = (vids[tag], k1, k2)
+        use_visual = bool(args.auto_match)
+        if not use_visual:
+            inferred = build_default_pairs(kfs, vids)
+            # Trigger automatic visual matching if any video wasn't matched OR if named pairs fail visual seam verification!
+            if not inferred or len(inferred) < len(all_vids):
+                use_visual = True
+            else:
+                for tag, (vp, k1_p, k2_p, _, _) in inferred.items():
+                    ms, me = _quick_pair_mae(vp, k1_p, k2_p)
+                    if ms > 22.0 or me > 22.0:
+                        print(f"[AUTO-MATCH] Named pair {tag} ({os.path.basename(vp)}) failed visual seam check "
+                              f"MAE=({ms:.1f},{me:.1f}) -> switching to visual auto-matching!")
+                        use_visual = True
+                        break
+                if not use_visual:
+                    clip_jobs = inferred
+
+        if use_visual:
+            clip_jobs, kf_map = visual_auto_match(all_imgs, all_vids)
 
     if not clip_jobs:
         print("ERROR: No transition video pairs found. Check --assets-dir or supply --pairs-json.", file=sys.stderr)
@@ -306,7 +569,7 @@ def main():
     warnings = []
 
     for tag in sorted(clip_jobs.keys(), key=lambda s: int(re.sub(r"\D", "", s) or "0")):
-        raw_p, k1_p, k2_p = clip_jobs[tag]
+        raw_p, k1_p, k2_p, k1_key, k2_key = clip_jobs[tag]
         if not os.path.exists(raw_p):
             raise FileNotFoundError(f"Missing video for {tag}: {raw_p}")
 
@@ -329,8 +592,11 @@ def main():
         meta[tag] = {
             "clip": tag,
             "path": out_p,
+            "source_video": os.path.basename(raw_p),
             "start_kf": k1_p,
             "end_kf": k2_p,
+            "start_kf_key": k1_key,
+            "end_kf_key": k2_key,
             "trim_start": t0,
             "trim_end": t1,
             "duration_s": round(real_d, 3),
@@ -339,7 +605,7 @@ def main():
             "mae_end": me,
             "seam_warning": warn_flag,
         }
-        print(f"[{tag}] raw={raw_d:.2f}s -> [{t0:.2f}..{t1:.2f}] = {real_d:.2f}s | delay={delay_ms}ms | MAE=({ms},{me})")
+        print(f"[{tag}] {os.path.basename(raw_p)} ({k1_key}->{k2_key}) raw={raw_d:.2f}s -> [{t0:.2f}..{t1:.2f}] = {real_d:.2f}s | delay={delay_ms}ms | MAE=({ms},{me})")
 
         cap = cv2.VideoCapture(out_p)
         frs = []
@@ -365,6 +631,13 @@ def main():
     with open(meta_path, "w", encoding="utf-8") as f:
         json.dump(meta, f, ensure_ascii=False, indent=2)
 
+    kf_map_path = os.path.join(args.out_dir, "keyframes_map.json")
+    ordered_kf_map = {
+        k: kf_map[k] for k in sorted(kf_map.keys(), key=lambda s: int(re.sub(r"\D", "", s) or "0"))
+    }
+    with open(kf_map_path, "w", encoding="utf-8") as f:
+        json.dump(ordered_kf_map, f, ensure_ascii=False, indent=2)
+
     qa_path = args.qa_img or os.path.join(args.out_dir, "qa_videos_grid.jpg")
     if qa_rows:
         grid = np.vstack(qa_rows)
@@ -372,8 +645,9 @@ def main():
         if ok:
             buf.tofile(qa_path)
 
-    print(f"SAVED clips_meta: {meta_path}")
-    print(f"SAVED qa_grid:    {qa_path}")
+    print(f"SAVED clips_meta:    {meta_path}")
+    print(f"SAVED keyframes_map: {kf_map_path}")
+    print(f"SAVED qa_grid:       {qa_path}")
     for w in warnings:
         print(f"WARNING: {w}")
 

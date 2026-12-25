@@ -15,8 +15,8 @@
   - **Google Flow（Nano Banana + Veo / Omni）**：画质与大跨景别运镜天花板（上限 `9.5~10/10`，自动输出高精细英文分镜提示词）
   - **接入生图/视频 API（全自动一条龙）**：支持先生成关键底图确认，再批量生成首尾帧并直出 `.pptx`
 - **4 个确定性 Python 装配脚本，稳定直出可编辑 `.pptx`**：
-  - `scripts/prepare_videos.py`：自动检测运动边界裁掉开头静止与后半段僵站帧（不倍速），支持 `--smooth-anime` 双向光流去重补帧。
-  - `scripts/detect_safe_boxes.py`：OpenCV 自动检测每张底图留白卡片的最大内接安全矩形，确保文字与图表不遮挡角色。
+  - `scripts/prepare_videos.py`：**支持乱命名素材全自动首尾帧视觉配对 + 接力链拓扑推导**（直接丢入平台原文件名即可，无需手动改名为 `KF1`/`T1`），自动裁掉开头静止与结尾僵站帧，默认保留原片帧率封装为 PowerPoint 硬件秒解的 H.264 Main 零 B 帧视频，并支持 `--smooth-anime` 双向光流去重补帧。
+  - `scripts/detect_safe_boxes.py`：联动步骤 1 的视觉映射，OpenCV 自动检测每张底图留白卡片的最大内接安全矩形，确保文字与图表不遮挡角色。
   - `scripts/build_motion_pptx.py`：内置 **5 套视觉美学预设**（`anime_clean`、`comic_pop`、`editorial_luxury`、`cyber_neon`、`guofeng_ink`）与 **12 种响应式原生可编辑版式**（含原生可编辑 Excel 柱形图/条形图与表格），自动写入四层三明治结构（底层静音视频 + 首帧海报帧 + 99% 纯色透明防误触盾牌 + `T×0.85` 延迟淡入 + 切页设「无」），支持 `--wps-fallback` 兼容 WPS。
   - `scripts/verify_pptx.py`：自动审计每一页的视频嵌入、海报帧、防误触盾牌、零单击 `withEffect` 时间轴与缩略图拼版。
 
@@ -79,12 +79,12 @@ ai-motion-ppt-director/
 
 ## 脚本流水线速查
 
-若已准备好底图（`KF1..KF6`）与转场视频（`T1..T6`），可直接运行：
+只需将生成好的全部底图和转场视频放进 `./assets`（**无需重命名**，自动视觉配对 `KF1..KFn` 与 `T1..Tm`），直接运行：
 
 ```bash
-python scripts/detect_safe_boxes.py --assets-dir ./assets --out-json ./work/safe_boxes.json
-python scripts/prepare_videos.py --assets-dir ./assets --out-dir ./work/videos --fps 30
-python scripts/build_motion_pptx.py --spec ./examples/sample_deck_spec.json --clips-meta ./work/videos/clips_meta.json --safe-boxes ./work/safe_boxes.json --out ./output/demo.pptx --static-qa ./work/_static_qa.pptx
+python scripts/prepare_videos.py --assets-dir ./assets --out-dir ./work/videos_trimmed
+python scripts/detect_safe_boxes.py --assets-dir ./assets --clips-meta ./work/videos_trimmed/clips_meta.json --out-json ./work/safe_boxes.json
+python scripts/build_motion_pptx.py --spec ./examples/sample_deck_spec.json --clips-meta ./work/videos_trimmed/clips_meta.json --safe-boxes ./work/safe_boxes.json --out ./output/demo.pptx --static-qa ./work/_static_qa.pptx
 python scripts/verify_pptx.py --pptx ./output/demo.pptx --static-qa ./work/_static_qa.pptx --qa-dir ./work/qa_slides
 ```
 
