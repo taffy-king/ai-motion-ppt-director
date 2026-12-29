@@ -15,12 +15,40 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import cv2
 import numpy as np
+
+
+_FFMPEG_BIN = None
+
+
+def resolve_ffmpeg() -> str:
+    """Find ffmpeg executable: prefer system PATH, automatically fall back to bundled imageio-ffmpeg."""
+    global _FFMPEG_BIN
+    if _FFMPEG_BIN:
+        return _FFMPEG_BIN
+    sys_bin = shutil.which("ffmpeg")
+    if sys_bin:
+        _FFMPEG_BIN = sys_bin
+        return _FFMPEG_BIN
+    try:
+        import imageio_ffmpeg
+        bundled = imageio_ffmpeg.get_ffmpeg_exe()
+        if bundled and os.path.isfile(bundled):
+            _FFMPEG_BIN = bundled
+            return _FFMPEG_BIN
+    except Exception:
+        pass
+    raise FileNotFoundError(
+        "ffmpeg not found in PATH and 'imageio-ffmpeg' is not installed. "
+        "Install all dependencies with: pip install -r requirements.txt "
+        "(or: pip install imageio-ffmpeg -i https://pypi.tuna.tsinghua.edu.cn/simple)"
+    )
 
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
@@ -432,8 +460,9 @@ def encode_smooth_anime(raw_p: str, t0: float, t1: float, out_p: str, fps_out: i
     n_out = max(2, int(round(dur * fps_out)))
     dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
 
+    ffmpeg_bin = resolve_ffmpeg()
     cmd = [
-        "ffmpeg", "-y", "-f", "rawvideo", "-vcodec", "rawvideo",
+        ffmpeg_bin, "-y", "-loglevel", "error", "-f", "rawvideo", "-vcodec", "rawvideo",
         "-s", "1920x1080", "-pix_fmt", "bgr24", "-r", str(fps_out), "-i", "-",
         "-an", "-c:v", "libx264", "-profile:v", "main", "-level:v", "4.1",
         "-preset", "medium", "-crf", str(crf), "-maxrate", "8M", "-bufsize", "12M",
@@ -441,7 +470,8 @@ def encode_smooth_anime(raw_p: str, t0: float, t1: float, out_p: str, fps_out: i
         "-pix_fmt", "yuv420p", "-movflags", "+faststart",
         out_p,
     ]
-    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    err_bytes = b""
     try:
         j = 0
         for i in range(n_out):
@@ -461,9 +491,11 @@ def encode_smooth_anime(raw_p: str, t0: float, t1: float, out_p: str, fps_out: i
             proc.stdin.write(out_fr.tobytes())
     finally:
         proc.stdin.close()
+        err_bytes = proc.stderr.read() if proc.stderr else b""
         proc.wait()
     if proc.returncode != 0:
-        raise RuntimeError(f"FFmpeg optical-flow encode failed for {out_p}")
+        err_msg = err_bytes.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"FFmpeg optical-flow encode failed for {out_p}: {err_msg}")
 
 
 def probe_source_fps(path: str) -> float:
@@ -476,6 +508,7 @@ def probe_source_fps(path: str) -> float:
 def encode_standard(raw_p: str, t0: float, t1: float, out_p: str, fps_out: int, crf: int):
     """Preserve native source FPS by default (fps_out == 0) to prevent 24->30fps 4:1 pulldown stutter!
     Uses H.264 Main Profile + zero B-frames (-bf 0) + 1s GOP for instant zero-lag PowerPoint/WPS hardware playback."""
+    ffmpeg_bin = resolve_ffmpeg()
     src_fps = probe_source_fps(raw_p)
     eff_fps = fps_out if fps_out > 0 else max(12, int(round(src_fps)))
     vf_parts = ["scale=1920:1080:force_original_aspect_ratio=increase:flags=lanczos", "crop=1920:1080"]
@@ -483,8 +516,8 @@ def encode_standard(raw_p: str, t0: float, t1: float, out_p: str, fps_out: int, 
     if fps_out > 0 and abs(fps_out - src_fps) > 0.5:
         vf_parts.append(f"fps={fps_out}")
     vf = ",".join(vf_parts)
-    subprocess.run([
-        "ffmpeg", "-y",
+    res = subprocess.run([
+        ffmpeg_bin, "-y", "-loglevel", "error",
         "-ss", f"{t0:.3f}", "-to", f"{t1:.3f}",
         "-i", raw_p,
         "-vf", vf,
@@ -493,16 +526,59 @@ def encode_standard(raw_p: str, t0: float, t1: float, out_p: str, fps_out: int, 
         "-bf", "0", "-g", str(eff_fps), "-sc_threshold", "0",
         "-pix_fmt", "yuv420p", "-movflags", "+faststart",
         out_p,
-    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    ], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    if res.returncode != 0:
+        err_msg = res.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"FFmpeg encode failed for {out_p}: {err_msg}")
 
 
-def ffprobe_duration(path: str) -> float:
-    out = subprocess.check_output(
-        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
-         "-of", "default=nw=1:nk=1", path],
-        text=True,
-    ).strip()
-    return float(out)
+def probe_duration(path: str) -> float:
+    """Probe video duration cleanly: use ffprobe if installed, else parse ffmpeg -i stderr, else OpenCV."""
+    ffprobe_bin = shutil.which("ffprobe")
+    if ffprobe_bin:
+        try:
+            out = subprocess.check_output(
+                [ffprobe_bin, "-v", "error", "-show_entries", "format=duration",
+                 "-of", "default=nw=1:nk=1", path],
+                text=True,
+                stderr=subprocess.DEVNULL,
+            ).strip()
+            val = float(out)
+            if val > 0:
+                return val
+        except Exception:
+            pass
+
+    try:
+        ffmpeg_bin = resolve_ffmpeg()
+        res = subprocess.run(
+            [ffmpeg_bin, "-hide_banner", "-i", path],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+        txt = res.stderr.decode("utf-8", errors="replace")
+        m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", txt)
+        if m:
+            dur = int(m.group(1)) * 3600.0 + int(m.group(2)) * 60.0 + float(m.group(3))
+            if dur > 0:
+                return dur
+    except Exception:
+        pass
+
+    cap = cv2.VideoCapture(path)
+    fps = cap.get(cv2.CAP_PROP_FPS) or 24.0
+    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    if total <= 0:
+        total = 0
+        while cap.read()[0]:
+            total += 1
+    cap.release()
+    if total <= 0:
+        raise RuntimeError(f"Unable to determine video duration for {path}")
+    return total / float(fps)
+
+
+ffprobe_duration = probe_duration
 
 
 def main():
@@ -574,6 +650,8 @@ def main():
     if not clip_jobs:
         print("ERROR: No transition video pairs found. Check --assets-dir or supply --pairs-json.", file=sys.stderr)
         sys.exit(1)
+
+    print(f"[FFMPEG] Using: {resolve_ffmpeg()}")
 
     meta = {}
     qa_rows = []

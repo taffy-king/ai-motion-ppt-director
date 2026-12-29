@@ -47,10 +47,12 @@ npx skills add taffy-king/ai-motion-ppt-director
 git clone https://github.com/taffy-king/ai-motion-ppt-director.git
 ```
 
-本地执行脚本所需依赖（Python 3.10+ 且已安装 `ffmpeg` / `ffprobe`）：
+本地执行脚本所需依赖（Python 3.10+；已通过 `imageio-ffmpeg` 自动内置 FFmpeg，**无需单独安装系统 `ffmpeg` / `ffprobe` 或 `winget`**）：
 
 ```bash
 pip install -r requirements.txt
+# 国内网络可加清华源秒装：
+# pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
 ```
 
 ---

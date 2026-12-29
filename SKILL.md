@@ -67,6 +67,8 @@ version: 1.0.0
 
 ## 阶段三：全自动素材处理与可编辑 `.pptx` 组装
 
+> **环境安装铁律（免系统 FFmpeg / 免 winget）**：安装依赖只需执行 `pip install -r requirements.txt`（或 `pip install python-pptx lxml opencv-python numpy Pillow imageio-ffmpeg`，国内网络可加 `-i https://pypi.tuna.tsinghua.edu.cn/simple`）。`prepare_videos.py` 会在系统无 `ffmpeg` 时**自动调用 `imageio-ffmpeg` 内置的 FFmpeg 且不强依赖 `ffprobe`**，**严禁**使用 `winget` 或去海外官网下载系统 FFmpeg 静态压缩包！
+
 收到用户的底图与转场视频文件夹后，**按顺序执行以下 4 个脚本**（不要手写临时 PPTX 生成代码；编写 `deck_spec.json` 前必须先读取 [`references/deck-spec-schema.md`](references/deck-spec-schema.md)）。
 
 ### 步骤 1：自动视觉配对、裁剪僵站帧 & 标准化编码
